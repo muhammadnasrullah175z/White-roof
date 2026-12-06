@@ -1,0 +1,73 @@
+name: Render video from ZIP
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg unzip
+          pip install "numpy>=1.24" "Pillow>=10.0"
+
+      - name: Extract ZIP
+        run: |
+          ZIP=$(git ls-files '*.zip' | head -1)
+          [ -n "$ZIP" ] || { echo "Tidak ada file .zip di repo"; exit 1; }
+          echo "Memakai ZIP: $ZIP"
+          rm -rf _work && mkdir _work
+          unzip -q "$ZIP" -d _work
+
+      - name: Find Remotion project
+        id: find
+        run: |
+          PKG=$(grep -l '"remotion"' $(find _work -name package.json -not -path '*/node_modules/*' -not -path '*/skill/*') | head -1)
+          [ -n "$PKG" ] || { echo "package.json Remotion tidak ditemukan"; exit 1; }
+          echo "dir=$(dirname "$PKG")" >> "$GITHUB_OUTPUT"
+
+      - name: Install npm packages
+        working-directory: ${{ steps.find.outputs.dir }}
+        run: if [ -f package-lock.json ]; then npm ci; else npm install; fi
+
+      - name: Render
+        working-directory: ${{ steps.find.outputs.dir }}
+        run: |
+          mkdir -p out
+          npx remotion render src/index.ts Main out/test-5s.mp4 \
+            --codec=h264 --crf=26 --pixel-format=yuv420p \
+            --gl=swangle --concurrency=2
+
+      - name: Measure + QC
+        if: always()
+        continue-on-error: true
+        working-directory: ${{ steps.find.outputs.dir }}
+        run: |
+          [ -f out/test-5s.mp4 ] || exit 0
+          npm run measure || true
+          npm run qc 2>&1 | tee out/qc-output.txt || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-5s
+          path: |
+            ${{ steps.find.outputs.dir }}/out/*.mp4
+            ${{ steps.find.outputs.dir }}/out/*.md
+            ${{ steps.find.outputs.dir }}/out/*.txt
+          if-no-files-found: warn
